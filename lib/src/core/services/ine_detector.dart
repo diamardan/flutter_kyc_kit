@@ -167,10 +167,15 @@ class IneDetector {
     final upper = text.toUpperCase();
     final keywords = [
       'INSTITUTO NACIONAL ELECTORAL',
-      'INE',
+      'CREDENCIAL PARA VOTAR',
+      'NOMBRE',
+      'DOMICILIO',
+      'CLAVE DE ELECTOR',
+      'SEXO',
+      'AÑO DE REGISTRO',
+      'FECHA DE NACIMIMIENTO',
       'CURP',
-      'NACIONAL',
-      'ELECTORAL',
+      'INE',
     ];
     return keywords.any(upper.contains);
   }
