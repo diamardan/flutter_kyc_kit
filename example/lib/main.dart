@@ -13,28 +13,30 @@ class ExampleApp extends StatelessWidget {
         home: Scaffold(
           appBar: AppBar(title: const Text('Identity Kit')),
           body: Center(
-            child: FilledButton(
-              child: const Text('Iniciar verificación'),
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => Scaffold(
-                      body: IdentityVerificationFlow(
-                        config: const IdentityVerificationConfig(),
-                        theme: const IdentityVerificationTheme(
-                          primaryColor: Color(0xFFF5C600),
-                          foregroundColor: Colors.black,
+            child: Builder(
+              builder: (context) => FilledButton(
+                child: const Text('Iniciar verificación'),
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => Scaffold(
+                        body: IdentityVerificationFlow(
+                          config: const IdentityVerificationConfig(),
+                          theme: const IdentityVerificationTheme(
+                            primaryColor: Color(0xFFF5C600),
+                            foregroundColor: Colors.black,
+                          ),
+                          onCompleted: (result) {
+                            debugPrint('Capturas recibidas: ${result.completedAt}');
+                            Navigator.of(context).pop();
+                          },
+                          onCancelled: () => Navigator.of(context).pop(),
                         ),
-                        onCompleted: (result) {
-                          debugPrint('Capturas recibidas: ${result.completedAt}');
-                          Navigator.of(context).pop();
-                        },
-                        onCancelled: () => Navigator.of(context).pop(),
                       ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
           ),
         ),

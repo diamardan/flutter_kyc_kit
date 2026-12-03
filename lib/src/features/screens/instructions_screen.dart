@@ -16,7 +16,7 @@ class InstructionsScreen extends StatelessWidget {
   final String description;
   final List<String> details;
   final String buttonLabel;
-  final VoidCallback onContinue;
+  final void Function(BuildContext) onContinue;
 
   @override
   Widget build(BuildContext context) {
@@ -53,7 +53,7 @@ class InstructionsScreen extends StatelessWidget {
           ),
           const Spacer(),
           FilledButton(
-            onPressed: onContinue,
+            onPressed: () => onContinue(context),
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 14),
               child: Text(buttonLabel),

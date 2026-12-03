@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/config/identity_verification_config.dart';
 import '../../core/theme/identity_verification_theme.dart';
@@ -91,7 +92,7 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
     try {
       final image = await controller.takePicture();
       if (!mounted) return;
-      Navigator.of(context).pop(image.path);
+      context.pop(image.path);
     } catch (error) {
       if (!mounted) return;
       setState(() {
