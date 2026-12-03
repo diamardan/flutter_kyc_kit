@@ -158,73 +158,75 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
               ? _errorView()
               : controller == null
                   ? _errorView()
-                  : Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        CameraPreview(controller),
-                        CustomPaint(
-                          painter: _CaptureOverlayPainter(
-                            isSelfie: _isSelfie,
-                            color: widget.theme.primaryColor,
-                          ),
-                        ),
-                        Positioned(
-                          top: 24,
-                          left: 24,
-                          right: 24,
-                          child: Text(
-                            _isSelfie
-                                ? 'Centra tu rostro dentro del óvalo'
-                                : 'Alinea toda tu credencial dentro del marco',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
-                              shadows: [Shadow(blurRadius: 8)],
+                  : SafeArea(
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          CameraPreview(controller),
+                          CustomPaint(
+                            painter: _CaptureOverlayPainter(
+                              isSelfie: _isSelfie,
+                              color: widget.theme.primaryColor,
                             ),
                           ),
-                        ),
-                        if (_countdown != null)
-                          Center(
+                          Positioned(
+                            top: 24,
+                            left: 24,
+                            right: 24,
                             child: Text(
-                              '$_countdown',
+                              _isSelfie
+                                  ? 'Centra tu rostro dentro del óvalo'
+                                  : 'Alinea toda tu credencial dentro del marco',
+                              textAlign: TextAlign.center,
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 88,
-                                fontWeight: FontWeight.bold,
+                                fontWeight: FontWeight.w600,
+                                shadows: [Shadow(blurRadius: 8)],
                               ),
                             ),
                           ),
-                        if (_error != null)
+                          if (_countdown != null)
+                            Center(
+                              child: Text(
+                                '$_countdown',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 88,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          if (_error != null)
+                            Positioned(
+                              bottom: 110,
+                              left: 20,
+                              right: 20,
+                              child: Text(
+                                _error!,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(color: Colors.white),
+                              ),
+                            ),
                           Positioned(
-                            bottom: 110,
-                            left: 20,
-                            right: 20,
-                            child: Text(
-                              _error!,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(color: Colors.white),
+                            bottom: 28,
+                            left: 24,
+                            right: 24,
+                            child: FilledButton.icon(
+                              onPressed: _capturing
+                                  ? null
+                                  : _isSelfie
+                                      ? _startSelfieCountdown
+                                      : _takePicture,
+                              icon: const Icon(Icons.camera_alt),
+                              label: Text(_capturing
+                                  ? 'Capturando…'
+                                  : _isSelfie
+                                      ? 'Mantener posición y capturar'
+                                      : 'Tomar fotografía'),
                             ),
                           ),
-                        Positioned(
-                          bottom: 28,
-                          left: 24,
-                          right: 24,
-                          child: FilledButton.icon(
-                            onPressed: _capturing
-                                ? null
-                                : _isSelfie
-                                    ? _startSelfieCountdown
-                                    : _takePicture,
-                            icon: const Icon(Icons.camera_alt),
-                            label: Text(_capturing
-                                ? 'Capturando…'
-                                : _isSelfie
-                                    ? 'Mantener posición y capturar'
-                                    : 'Tomar fotografía'),
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
     );
   }
