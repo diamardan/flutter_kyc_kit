@@ -9,6 +9,9 @@ class IdentityVerificationConfig {
     this.imageQuality = 95,
     this.showProgressIndicator = true,
     this.allowRetake = true,
+    this.debugDetector = false,
+    this.stableFramesForAutoCapture = 10,
+    this.manualCaptureTimeout = const Duration(seconds: 6),
     this.onboardingTitle = 'Verifiquemos tu identidad',
     this.onboardingDescription =
         'Necesitamos validar tu identidad para proteger tu cuenta.',
@@ -37,6 +40,15 @@ class IdentityVerificationConfig {
   final int imageQuality;
   final bool showProgressIndicator;
   final bool allowRetake;
+  /// Muestra información de debug del detector sobre el overlay (solo desarrollo).
+  /// Por defecto `false` para que la app host no lo vea.
+  final bool debugDetector;
+  /// Cantidad de frames consecutivos con `listoParaCapturar == true` antes de
+  /// disparar la captura automática.
+  final int stableFramesForAutoCapture;
+  /// Tiempo tras el cual se muestra el aviso y se habilita el botón de captura
+  /// manual si no se capturó automáticamente.
+  final Duration manualCaptureTimeout;
   final String onboardingTitle;
   final String onboardingDescription;
   final String privacyNotice;

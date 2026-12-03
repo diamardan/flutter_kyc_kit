@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/config/identity_verification_config.dart';
+import '../../core/services/ine_detector.dart';
 import '../../core/theme/identity_verification_theme.dart';
 import '../../core/models/verification_enums.dart';
 
@@ -30,8 +32,12 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
   bool _capturing = false;
   String? _error;
   Timer? _timeout;
-  Timer? _countdownTimer;
-  int? _countdown;
+  Timer? _manualTimeout;
+  IneDetector? _detector;
+  IneDetectionResult? _lastResult;
+  int _stableFrames = 0;
+  bool _autoCaptured = false;
+  bool _showManualCapture = false;
 
   bool get _isSelfie => widget.kind == CaptureKind.selfie;
 
@@ -39,13 +45,26 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _initialize();
-    _timeout = Timer(widget.config.captureTimeout, () {
-      if (mounted && !_capturing) {
-        setState(() => _error =
-            'Se agotó el tiempo. Comprueba los permisos y vuelve a intentarlo.');
+    _detector = IneDetector();
+    _requestPermissionAndInitialize();
+    _manualTimeout = Timer(widget.config.manualCaptureTimeout, () {
+      if (mounted && !_autoCaptured && !_showManualCapture) {
+        setState(() => _showManualCapture = true);
       }
     });
+  }
+
+  Future<void> _requestPermissionAndInitialize() async {
+    final status = await Permission.camera.request();
+    if (status != PermissionStatus.granted) {
+      if (!mounted) return;
+      setState(() {
+        _initializing = false;
+        _error = 'Permiso de cámara denegado. No se puede continuar.';
+      });
+      return;
+    }
+    _initialize();
   }
 
   Future<void> _initialize() async {
@@ -73,6 +92,7 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
         _controller = controller;
         _initializing = false;
       });
+      _startImageStream();
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -80,6 +100,50 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
         _error = 'No fue posible iniciar la cámara: $error';
       });
     }
+  }
+
+  void _startImageStream() {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    controller.startImageStream((image) async {
+      if (_capturing || _autoCaptured) return;
+      final detector = _detector;
+      if (detector == null) return;
+
+      // Overlay rect estimado: el marco central de la pantalla
+      final size = controller.value.previewSize;
+      if (size == null || size == Size.zero) return;
+      final overlayWidth = size.width * 0.88;
+      final overlayHeight = size.width * 0.56;
+      final overlayRect = Rect.fromCenter(
+        center: Offset(size.width / 2, size.height * 0.45),
+        width: overlayWidth,
+        height: overlayHeight,
+      );
+
+      try {
+        final result = await detector.detect(
+          image: image,
+          overlayRect: overlayRect,
+        );
+        if (!mounted) return;
+        setState(() {
+          _lastResult = result;
+          if (result.listoParaCapturar) {
+            _stableFrames++;
+            if (_stableFrames >= widget.config.stableFramesForAutoCapture &&
+                !_autoCaptured) {
+              _autoCaptured = true;
+              _takePicture();
+            }
+          } else {
+            _stableFrames = 0;
+          }
+        });
+      } catch (_) {
+        // Ignorar errores de frame individual
+      }
+    });
   }
 
   Future<void> _takePicture() async {
@@ -101,23 +165,8 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
     }
   }
 
-  void _startSelfieCountdown() {
-    if (_countdownTimer?.isActive ?? false) return;
-    setState(() => _countdown = widget.config.selfieCountdown.inSeconds);
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-      final value = (_countdown ?? 1) - 1;
-      if (value <= 0) {
-        timer.cancel();
-        setState(() => _countdown = null);
-        _takePicture();
-      } else {
-        setState(() => _countdown = value);
-      }
-    });
+  void _onManualCapture() {
+    _takePicture();
   }
 
   @override
@@ -137,9 +186,26 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timeout?.cancel();
-    _countdownTimer?.cancel();
+    _manualTimeout?.cancel();
+    _detector?.dispose();
     _controller?.dispose();
     super.dispose();
+  }
+
+  Color _overlayColor() {
+    final result = _lastResult;
+    if (result == null) return const Color(0xFFF5A623); // Ámbar inicial
+    if (result.listoParaCapturar) return Colors.green;
+    if (result.bordesDetectados && !result.bordesDentroDelOverlay) {
+      return Colors.red;
+    }
+    return const Color(0xFFF5A623); // Ámbar buscando
+  }
+
+  String _statusMessage() {
+    final result = _lastResult;
+    if (result == null) return 'Iniciando cámara…';
+    return result.mensaje;
   }
 
   @override
@@ -158,65 +224,68 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
               ? _errorView()
               : controller == null
                   ? _errorView()
-                  : SafeArea(
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          CameraPreview(controller),
-                          CustomPaint(
-                            painter: _CaptureOverlayPainter(
-                              isSelfie: _isSelfie,
-                              color: widget.theme.primaryColor,
+                  : Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        CameraPreview(controller),
+                        CustomPaint(
+                          painter: _CaptureOverlayPainter(
+                            isSelfie: _isSelfie,
+                            color: _overlayColor(),
+                          ),
+                        ),
+                        Positioned(
+                          top: 24,
+                          left: 24,
+                          right: 24,
+                          child: Text(
+                            _isSelfie
+                                ? 'Centra tu rostro dentro del óvalo'
+                                : _statusMessage(),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                              shadows: [Shadow(blurRadius: 8)],
                             ),
                           ),
+                        ),
+                        if (_showManualCapture && !_autoCaptured)
                           Positioned(
-                            top: 24,
-                            left: 24,
-                            right: 24,
+                            bottom: 110,
+                            left: 20,
+                            right: 20,
                             child: Text(
-                              _isSelfie
-                                  ? 'Centra tu rostro dentro del óvalo'
-                                  : 'Alinea toda tu credencial dentro del marco',
+                              'No se detectó la credencial automáticamente',
                               textAlign: TextAlign.center,
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontWeight: FontWeight.w600,
-                                shadows: [Shadow(blurRadius: 8)],
+                                fontSize: 14,
+                                shadows: [Shadow(blurRadius: 4)],
                               ),
                             ),
                           ),
-                          if (_countdown != null)
-                            Center(
-                              child: Text(
-                                '$_countdown',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 88,
-                                  fontWeight: FontWeight.bold,
-                                ),
+                        if (_showManualCapture && !_autoCaptured)
+                          Positioned(
+                            bottom: 56,
+                            left: 24,
+                            right: 24,
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: FilledButton.icon(
+                                onPressed: _capturing ? null : _onManualCapture,
+                                icon: const Icon(Icons.camera_alt),
+                                label: const Text('Tomar foto manualmente'),
                               ),
                             ),
-                          if (_error != null)
-                            Positioned(
-                              bottom: 110,
-                              left: 20,
-                              right: 20,
-                              child: Text(
-                                _error!,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(color: Colors.white),
-                              ),
-                            ),
+                          ),
+                        if (!_showManualCapture && !_autoCaptured)
                           Positioned(
                             bottom: 28,
                             left: 24,
                             right: 24,
                             child: FilledButton.icon(
-                              onPressed: _capturing
-                                  ? null
-                                  : _isSelfie
-                                      ? _startSelfieCountdown
-                                      : _takePicture,
+                              onPressed: _capturing ? null : _takePicture,
                               icon: const Icon(Icons.camera_alt),
                               label: Text(_capturing
                                   ? 'Capturando…'
@@ -225,9 +294,52 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
                                       : 'Tomar fotografía'),
                             ),
                           ),
-                        ],
-                      ),
+                        if (widget.config.debugDetector && _lastResult != null)
+                          _buildDebugOverlay(),
+                      ],
                     ),
+    );
+  }
+
+  Widget _buildDebugOverlay() {
+    final result = _lastResult!;
+    return Positioned(
+      top: 80,
+      left: 12,
+      right: 12,
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        color: Colors.black.withValues(alpha: 0.7),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'DEBUG DETECTOR',
+              style: const TextStyle(
+                color: Colors.yellow,
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text('bordes: ${result.bordesDetectados}',
+                style: const TextStyle(color: Colors.white, fontSize: 10)),
+            Text('dentro: ${result.bordesDentroDelOverlay}',
+                style: const TextStyle(color: Colors.white, fontSize: 10)),
+            Text('textoINE: ${result.textoINEDetectado}',
+                style: const TextStyle(color: Colors.white, fontSize: 10)),
+            Text('rostro: ${result.rostroDetectado}',
+                style: const TextStyle(color: Colors.white, fontSize: 10)),
+            Text('listo: ${result.listoParaCapturar}',
+                style: const TextStyle(color: Colors.white, fontSize: 10)),
+            Text('frames: $_stableFrames',
+                style: const TextStyle(color: Colors.white, fontSize: 10)),
+            Text('msg: ${result.mensaje}',
+                style: const TextStyle(color: Colors.white, fontSize: 10)),
+          ],
+        ),
+      ),
     );
   }
 
@@ -274,21 +386,21 @@ class _CaptureOverlayPainter extends CustomPainter {
       ..strokeWidth = 3;
     final rect = isSelfie
         ? Rect.fromCenter(
-            center: Offset(size.width / 2, size.height * .43),
-            width: size.width * .68,
-            height: size.height * .43,
+            center: Offset(size.width / 2, size.height * 0.43),
+            width: size.width * 0.68,
+            height: size.height * 0.43,
           )
         : Rect.fromCenter(
-            center: Offset(size.width / 2, size.height * .45),
-            width: size.width * .88,
-            height: size.width * .56,
+            center: Offset(size.width / 2, size.height * 0.45),
+            width: size.width * 0.88,
+            height: size.width * 0.56,
           );
     final rrect = RRect.fromRectAndRadius(
       rect,
       Radius.circular(isSelfie ? rect.width / 2 : 16),
     );
     canvas.drawRRect(rrect, paint);
-    final shade = Paint()..color = Colors.black.withValues(alpha: .35);
+    final shade = Paint()..color = Colors.black.withValues(alpha: 0.35);
     final full = Path()..addRect(Offset.zero & size);
     final cutout = Path()..addRRect(rrect);
     canvas.drawPath(

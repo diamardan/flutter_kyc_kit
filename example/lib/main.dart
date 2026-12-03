@@ -21,7 +21,9 @@ class ExampleApp extends StatelessWidget {
                     MaterialPageRoute(
                       builder: (_) => Scaffold(
                         body: IdentityVerificationFlow(
-                          config: const IdentityVerificationConfig(),
+                          config: const IdentityVerificationConfig(
+                        debugDetector: true,
+                      ),
                           theme: const IdentityVerificationTheme(
                             primaryColor: Color(0xFFF5C600),
                             foregroundColor: Colors.black,
