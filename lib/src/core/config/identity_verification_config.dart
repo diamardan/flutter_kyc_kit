@@ -11,7 +11,7 @@ class IdentityVerificationConfig {
     this.allowRetake = true,
     this.debugDetector = false,
     this.stableFramesForAutoCapture = 10,
-    this.manualCaptureTimeout = const Duration(seconds: 6),
+    this.manualCaptureTimeout = const Duration(seconds: 25),
     this.onboardingTitle = 'Verifiquemos tu identidad',
     this.onboardingDescription =
         'Necesitamos validar tu identidad para proteger tu cuenta.',

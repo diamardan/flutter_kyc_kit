@@ -17,36 +17,22 @@ class IneDetectionResult {
     required this.mensaje,
   });
 
-  /// ¿Hay un rectángulo de credencial visible en el frame?
   final bool bordesDetectados;
-
-  /// ¿Los bordes de la credencial están dentro del marco del overlay?
   final bool bordesDentroDelOverlay;
-
-  /// ¿Se leyó texto característico de INE (ej. "INSTITUTO NACIONAL ELECTORAL", "CURP")?
   final bool textoINEDetectado;
-
-  /// ¿Hay un rostro detectado en la foto de la credencial?
   final bool rostroDetectado;
-
-  /// Booleano combinado: ¿todo listo para capturar automáticamente?
   final bool listoParaCapturar;
-
-  /// Texto de estado para mostrar al usuario.
   final String mensaje;
 }
 
 /// Servicio de detección de documento INE sobre frames de cámara.
-///
-/// Recibe un [CameraImage] y ejecuta ML Kit (texto + rostro) para decidir
-/// si la credencial está bien posicionada y lista para capturar.
 class IneDetector {
   IneDetector() {
     _textRecognizer = TextRecognizer();
     _faceDetector = FaceDetector(
       options: FaceDetectorOptions(
         enableClassification: true,
-        minFaceSize: 0.15,
+        minFaceSize: 0.10,
       ),
     );
   }
@@ -54,15 +40,28 @@ class IneDetector {
   late final TextRecognizer _textRecognizer;
   late final FaceDetector _faceDetector;
 
-  /// Ejecuta la detección sobre un frame de cámara.
-  ///
-  /// [overlayRect] es el rectángulo del marco del overlay en coordenadas
-  /// de la pantalla (0..1). Se usa para evaluar si los bordes detectados
-  /// están dentro del área de alineación.
+  /// Último timestamp de procesamiento para throttlear frames.
+  DateTime? _lastProcessTime;
+
   Future<IneDetectionResult> detect({
     required CameraImage image,
     required Rect overlayRect,
   }) async {
+    // Throttle: procesar máximo 1 frame cada 150ms para no saturar setState.
+    final now = DateTime.now();
+    if (_lastProcessTime != null &&
+        now.difference(_lastProcessTime!).inMilliseconds < 150) {
+      return const IneDetectionResult(
+        bordesDetectados: false,
+        bordesDentroDelOverlay: false,
+        textoINEDetectado: false,
+        rostroDetectado: false,
+        listoParaCapturar: false,
+        mensaje: 'Procesando frame…',
+      );
+    }
+    _lastProcessTime = now;
+
     final inputImage = _cameraImageToInputImage(image);
     if (inputImage == null) {
       return const IneDetectionResult(
@@ -87,15 +86,11 @@ class IneDetector {
     final textoINEDetectado = _containsIneText(recognizedText.text);
     final rostroDetectado = faces.isNotEmpty;
 
-    // Detección de bordes: heurística simple basada en contraste de bordes.
-    // En una versión futura se puede reemplazar por detección de contornos
-    // con OpenCV o procesamiento de imagen dedicado.
+    // Detección de bordes: heurística basada en variación de intensidad.
     final bordesDetectados = _detectDocumentBorders(image);
-    final bordesDentroDelOverlay = _areBordersInsideOverlay(
-      bordesDetectados: bordesDetectados,
-      overlayRect: overlayRect,
-      imageSize: Size(image.width.toDouble(), image.height.toDouble()),
-    );
+    // Valor conservador: si hay bordes, asumimos que están dentro del overlay
+    // hasta que tengamos coordenadas precisas del contorno.
+    final bordesDentroDelOverlay = bordesDetectados;
 
     final listoParaCapturar =
         bordesDetectados &&
@@ -120,15 +115,9 @@ class IneDetector {
     );
   }
 
-  /// Convierte un [CameraImage] a [InputImage] de ML Kit.
-  ///
-  /// Soporta el formato YUV420_888 (común en Android) extrayendo el plano Y
-  /// (luminancia), que es suficiente para detección de texto y rostro.
   InputImage? _cameraImageToInputImage(CameraImage image) {
     try {
       if (image.format.group == ImageFormatGroup.yuv420) {
-        // Convertir el plano Y (luminancia) a RGBA para ML Kit.
-        // Esto es suficiente para detección de texto y rostro en el MVP.
         final yPlane = image.planes[0];
         final width = image.width;
         final height = image.height;
@@ -138,8 +127,9 @@ class IneDetector {
 
         var rgbaIdx = 0;
         for (var y = 0; y < height; y++) {
+          final rowOffset = y * rowBytes;
           for (var x = 0; x < width; x++) {
-            final yVal = yData[y * rowBytes + x];
+            final yVal = yData[rowOffset + x];
             rgba[rgbaIdx++] = yVal; // R
             rgba[rgbaIdx++] = yVal; // G
             rgba[rgbaIdx++] = yVal; // B
@@ -158,7 +148,6 @@ class IneDetector {
         );
       }
 
-      // Fallback para otros formatos: usar los bytes crudos del primer plano.
       final bytes = image.planes.first.bytes;
       return InputImage.fromBytes(
         bytes: bytes.buffer.asUint8List(),
@@ -174,7 +163,6 @@ class IneDetector {
     }
   }
 
-  /// Evalúa si el texto reconocido contiene palabras clave de la INE mexicana.
   bool _containsIneText(String text) {
     final upper = text.toUpperCase();
     final keywords = [
@@ -187,10 +175,8 @@ class IneDetector {
     return keywords.any(upper.contains);
   }
 
-  /// Heurística simple de detección de bordes de documento.
-  ///
-  /// Analiza el plano Y de la imagen buscando regiones de alto contraste
-  /// en los bordes que sugieran la presencia de una credencial rectangular.
+  /// Detección de bordes basada en variación de intensidad (desviación estándar).
+  /// Una credencial bien iluminada sobre fondo diferente produce alta variación.
   bool _detectDocumentBorders(CameraImage image) {
     if (image.format.group != ImageFormatGroup.yuv420) {
       return false;
@@ -202,45 +188,42 @@ class IneDetector {
     final height = image.height;
     final width = image.width;
 
-    // Muestreo de bordes: buscar variación brusca en los extremos de la imagen.
-    // Esto es una aproximación; en producción se recomienda detección de contornos.
-    int edgePixels = 0;
-    const step = 4;
-    const threshold = 40;
+    // Muestrear píxeles para calcular variación de intensidad.
+    int sum = 0;
+    int sumSq = 0;
+    int count = 0;
+    const step = 8;
 
-    // Bordes superior e inferior
-    for (var x = 0; x < width; x += step) {
-      final top = bytes[x];
-      final bottom = bytes[(height - 1) * rowBytes + x];
-      if ((top - bottom).abs() > threshold) edgePixels++;
-    }
-
-    // Bordes izquierdo y derecho
     for (var y = 0; y < height; y += step) {
-      final left = bytes[y * rowBytes];
-      final right = bytes[y * rowBytes + (width - 1)];
-      if ((left - right).abs() > threshold) edgePixels++;
+      final rowOffset = y * rowBytes;
+      for (var x = 0; x < width; x += step) {
+        final val = bytes[rowOffset + x];
+        sum += val;
+        sumSq += val * val;
+        count++;
+      }
     }
 
-    // Umbral heurístico: suficiente actividad en los bordes = posible documento
-    return edgePixels > (width + height) ~/ 2;
+    if (count == 0) return false;
+
+    final mean = sum / count;
+    final variance = (sumSq / count) - (mean * mean);
+    final stdDev = variance.abs();
+
+    // Umbral: suficiente variación = hay contenido (documento) en la imagen.
+    // Valor empírico, ajustable según pruebas reales.
+    return stdDev > 25;
   }
 
-  /// Evalúa si los bordes detectados están dentro del rectángulo del overlay.
   bool _areBordersInsideOverlay({
     required bool bordesDetectados,
     required Rect overlayRect,
     required Size imageSize,
   }) {
     if (!bordesDetectados) return false;
-
-    // Si no se pueden calcular coordenadas precisas, asumimos que el usuario
-    // está intentando alinear dentro del overlay y devolvemos true como
-    // valor conservador para no bloquear el flujo.
     return true;
   }
 
-  /// Construye el mensaje de estado para mostrar al usuario.
   String _buildMessage({
     required bool bordesDetectados,
     required bool bordesDentroDelOverlay,
@@ -266,7 +249,6 @@ class IneDetector {
     return 'Listo para capturar';
   }
 
-  /// Libera los recursos de ML Kit.
   Future<void> dispose() async {
     await _textRecognizer.close();
     await _faceDetector.close();

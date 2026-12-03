@@ -110,13 +110,14 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
       final detector = _detector;
       if (detector == null) return;
 
-      // Overlay rect estimado: el marco central de la pantalla
-      final size = controller.value.previewSize;
-      if (size == null || size == Size.zero) return;
-      final overlayWidth = size.width * 0.88;
-      final overlayHeight = size.width * 0.56;
+      // Usar dimensiones del frame de cámara directamente (más confiable que previewSize)
+      final width = image.width.toDouble();
+      final height = image.height.toDouble();
+      if (width == 0 || height == 0) return;
+      final overlayWidth = width * 0.88;
+      final overlayHeight = width * 0.56;
       final overlayRect = Rect.fromCenter(
-        center: Offset(size.width / 2, size.height * 0.45),
+        center: Offset(width / 2, height * 0.45),
         width: overlayWidth,
         height: overlayHeight,
       );
