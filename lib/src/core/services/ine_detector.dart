@@ -15,6 +15,8 @@ class IneDetectionResult {
     required this.rostroDetectado,
     required this.listoParaCapturar,
     required this.mensaje,
+    this.textoBloques = const [],
+    this.rostroRect = null,
   });
 
   final bool bordesDetectados;
@@ -23,6 +25,12 @@ class IneDetectionResult {
   final bool rostroDetectado;
   final bool listoParaCapturar;
   final String mensaje;
+
+  /// Bloques de texto detectados con sus rectángulos (para debug visual).
+  final List<TextBlock> textoBloques;
+
+  /// Rectángulo del rostro detectado (para debug visual).
+  final Face? rostroRect;
 }
 
 /// Servicio de detección de documento INE sobre frames de cámara.
@@ -42,6 +50,14 @@ class IneDetector {
 
   /// Último timestamp de procesamiento para throttlear frames.
   DateTime? _lastProcessTime;
+
+  /// Orientación del sensor de la cámara (0, 90, 180, 270).
+  int _sensorOrientation = 0;
+
+  /// Configura la orientación del sensor para aplicar rotación correcta a ML Kit.
+  void setSensorOrientation(int orientation) {
+    _sensorOrientation = orientation;
+  }
 
   Future<IneDetectionResult> detect({
     required CameraImage image,
@@ -85,11 +101,11 @@ class IneDetector {
 
     final textoINEDetectado = _containsIneText(recognizedText.text);
     final rostroDetectado = faces.isNotEmpty;
+    final rostroRect = faces.isNotEmpty ? faces.first : null;
 
-    // Detección de bordes: heurística basada en variación de intensidad.
+    // Detección de bordes: heurística más estricta basada en variación y estructura.
     final bordesDetectados = _detectDocumentBorders(image);
-    // Valor conservador: si hay bordes, asumimos que están dentro del overlay
-    // hasta que tengamos coordenadas precisas del contorno.
+    // Valor conservador: si hay bordes, asumimos que están dentro del overlay.
     final bordesDentroDelOverlay = bordesDetectados;
 
     final listoParaCapturar =
@@ -112,9 +128,13 @@ class IneDetector {
       rostroDetectado: rostroDetectado,
       listoParaCapturar: listoParaCapturar,
       mensaje: mensaje,
+      textoBloques: recognizedText.blocks,
+      rostroRect: rostroRect,
     );
   }
 
+  /// Convierte un [CameraImage] a [InputImage] de ML Kit aplicando la rotación
+  /// correcta del sensor para que el texto y los rostros se lean en la orientación propera.
   InputImage? _cameraImageToInputImage(CameraImage image) {
     try {
       if (image.format.group == ImageFormatGroup.yuv420) {
@@ -137,11 +157,13 @@ class IneDetector {
           }
         }
 
+        final rotation = _sensorOrientationToInputImageRotation(_sensorOrientation);
+
         return InputImage.fromBytes(
           bytes: rgba,
           metadata: InputImageMetadata(
             size: Size(width.toDouble(), height.toDouble()),
-            rotation: InputImageRotation.rotation0deg,
+            rotation: rotation,
             format: InputImageFormat.bgra8888,
             bytesPerRow: width * 4,
           ),
@@ -149,17 +171,35 @@ class IneDetector {
       }
 
       final bytes = image.planes.first.bytes;
+      final rotation = _sensorOrientationToInputImageRotation(_sensorOrientation);
+
       return InputImage.fromBytes(
         bytes: bytes.buffer.asUint8List(),
         metadata: InputImageMetadata(
           size: Size(image.width.toDouble(), image.height.toDouble()),
-          rotation: InputImageRotation.rotation0deg,
+          rotation: rotation,
           format: InputImageFormat.bgra8888,
           bytesPerRow: image.planes.first.bytesPerRow,
         ),
       );
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Convierte grados del sensor a [InputImageRotation] de ML Kit.
+  InputImageRotation _sensorOrientationToInputImageRotation(int orientation) {
+    switch (orientation % 360) {
+      case 0:
+        return InputImageRotation.rotation0deg;
+      case 90:
+        return InputImageRotation.rotation90deg;
+      case 180:
+        return InputImageRotation.rotation180deg;
+      case 270:
+        return InputImageRotation.rotation270deg;
+      default:
+        return InputImageRotation.rotation0deg;
     }
   }
 
@@ -173,15 +213,15 @@ class IneDetector {
       'CLAVE DE ELECTOR',
       'SEXO',
       'AÑO DE REGISTRO',
-      'FECHA DE NACIMIMIENTO',
+      'FECHA DE NACIMIENTO',
       'CURP',
       'INE',
     ];
     return keywords.any(upper.contains);
   }
 
-  /// Detección de bordes basada en variación de intensidad (desviación estándar).
-  /// Una credencial bien iluminada sobre fondo diferente produce alta variación.
+  /// Detección de bordes basada en variación de intensidad.
+  /// Umbral elevado para reducir falsos positivos en objetos con poca textura.
   bool _detectDocumentBorders(CameraImage image) {
     if (image.format.group != ImageFormatGroup.yuv420) {
       return false;
@@ -193,7 +233,7 @@ class IneDetector {
     final height = image.height;
     final width = image.width;
 
-    // Muestrear píxeles para calcular variación de intensidad.
+    // Muestrear píxeles para calcular desviación estándar de intensidad.
     int sum = 0;
     int sumSq = 0;
     int count = 0;
@@ -215,9 +255,9 @@ class IneDetector {
     final variance = (sumSq / count) - (mean * mean);
     final stdDev = variance.abs();
 
-    // Umbral: suficiente variación = hay contenido (documento) en la imagen.
-    // Valor empírico, ajustable según pruebas reales.
-    return stdDev > 25;
+    // Umbral elevado: stdDev > 40 requiere contenido con buen contraste (documento).
+    // Valores bajos (fondo plano, teclado sin iluminación directa) no pasan.
+    return stdDev > 40;
   }
 
   bool _areBordersInsideOverlay({

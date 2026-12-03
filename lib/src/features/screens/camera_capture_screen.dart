@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/config/identity_verification_config.dart';
@@ -38,6 +40,8 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
   int _stableFrames = 0;
   bool _autoCaptured = false;
   bool _showManualCapture = false;
+  int imageWidth = 0;
+  int imageHeight = 0;
 
   bool get _isSelfie => widget.kind == CaptureKind.selfie;
 
@@ -92,6 +96,9 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
         _controller = controller;
         _initializing = false;
       });
+      // Configurar orientación del sensor para ML Kit (rotación correcta de imagen)
+      final sensorOrientation = controller.description.sensorOrientation;
+      _detector?.setSensorOrientation(sensorOrientation);
       _startImageStream();
     } catch (error) {
       if (!mounted) return;
@@ -114,6 +121,8 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
       final width = image.width.toDouble();
       final height = image.height.toDouble();
       if (width == 0 || height == 0) return;
+      imageWidth = image.width;
+      imageHeight = image.height;
       final overlayWidth = width * 0.88;
       final overlayHeight = width * 0.56;
       final overlayRect = Rect.fromCenter(
@@ -235,6 +244,17 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen>
                             color: _overlayColor(),
                           ),
                         ),
+                        if (widget.config.debugDetector && _lastResult != null)
+                          CustomPaint(
+                            painter: _DetectionBoxesPainter(
+                              textoBloques: _lastResult!.textoBloques,
+                              rostroRect: _lastResult!.rostroRect,
+                              imageSize: Size(
+                                imageWidth.toDouble(),
+                                imageHeight.toDouble(),
+                              ),
+                            ),
+                          ),
                         Positioned(
                           top: 24,
                           left: 24,
@@ -414,4 +434,70 @@ class _CaptureOverlayPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _CaptureOverlayPainter oldDelegate) =>
       oldDelegate.isSelfie != isSelfie || oldDelegate.color != color;
+}
+
+/// Dibuja los rectángulos de texto y rostro detectados por ML Kit
+/// sobre la vista de cámara (solo modo debug).
+class _DetectionBoxesPainter extends CustomPainter {
+  _DetectionBoxesPainter({
+    required this.textoBloques,
+    required this.rostroRect,
+    required this.imageSize,
+  });
+
+  final List<TextBlock> textoBloques;
+  final Face? rostroRect;
+  final Size imageSize;
+
+  @override
+  void paint(Canvas canvas, Size screenSize) {
+    // Escalar coordenadas de la imagen de cámara al tamaño de pantalla
+    final scaleX = screenSize.width / imageSize.width;
+    final scaleY = screenSize.height / imageSize.height;
+
+    // Dibujar bloques de texto en cyan
+    final textoPaint = Paint()
+      ..color = Colors.cyan.withValues(alpha: 0.6)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+
+    for (final block in textoBloques) {
+      final rect = _scaleRect(block.boundingBox, scaleX, scaleY, screenSize);
+      canvas.drawRect(rect, textoPaint);
+    }
+
+    // Dibujar rostro en magenta
+    if (rostroRect != null) {
+      final rostroPaint = Paint()
+        ..color = Colors.deepPurple.withValues(alpha: 0.8)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3;
+      final rect = _scaleRect(
+        rostroRect!.boundingBox,
+        scaleX,
+        scaleY,
+        screenSize,
+      );
+      canvas.drawRect(rect, rostroPaint);
+    }
+  }
+
+  Rect _scaleRect(
+    Rect rect,
+    double scaleX,
+    double scaleY,
+    Size screenSize,
+  ) {
+    return Rect.fromLTWH(
+      rect.left * scaleX,
+      rect.top * scaleY,
+      rect.width * scaleX,
+      rect.height * scaleY,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _DetectionBoxesPainter oldDelegate) =>
+      oldDelegate.textoBloques != textoBloques ||
+      oldDelegate.rostroRect != rostroRect;
 }
