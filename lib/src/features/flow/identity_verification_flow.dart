@@ -9,6 +9,25 @@ import '../../core/theme/identity_verification_theme.dart';
 import '../screens/camera_capture_screen.dart';
 import '../screens/instructions_screen.dart';
 
+/// ¿Es el crash conocido de `camera 0.11.4` al cerrar la cámara?
+///
+/// Bug del plugin (corregido recién en `camera 0.12.0+2`): el closure de
+/// `onCameraError` en `_initializeWithDescription` asigna `value` después
+/// de `dispose()`, lanzando "A CameraController was used after being
+/// disposed" (camera_controller.dart:359). Como 0.12.x exige Flutter
+/// 3.38+ y este kit soporta desde 3.29, se filtra **solo ese error
+/// exacto** mientras el flujo está activo; todo lo demás se reporta
+/// normal. Quitar junto con el filtro cuando se actualice el plugin.
+bool esErrorConocidoCameraDisposed(FlutterErrorDetails details) {
+  final texto = details.exceptionAsString();
+  if (!texto.contains('A CameraController was used after being disposed')) {
+    return false;
+  }
+  final stack = details.stack?.toString() ?? '';
+  return stack.contains('CameraController._initializeWithDescription') ||
+      stack.contains('camera_controller.dart:359');
+}
+
 class IdentityVerificationFlow extends StatelessWidget {
   const IdentityVerificationFlow({
     super.key,
@@ -68,6 +87,37 @@ class _VerificationFlowBodyState extends State<_VerificationFlowBody> {
   String? _selfiePath;
   bool _busy = false;
 
+  /// Handler previo de [FlutterError.onError], restaurado al salir.
+  void Function(FlutterErrorDetails)? _handlerPrevio;
+
+  /// Handler instalado por este flujo (para restaurarlo si sigue puesto).
+  void Function(FlutterErrorDetails)? _nuestroHandler;
+
+  @override
+  void initState() {
+    super.initState();
+    // Filtro del bug conocido de camera 0.11.4 (ver
+    // [esErrorConocidoCameraDisposed]). Solo vive mientras el flujo
+    // está montado — las pantallas de captura cuelgan de este árbol.
+    _handlerPrevio = FlutterError.onError;
+    final previo = _handlerPrevio;
+    _nuestroHandler = (details) {
+      if (esErrorConocidoCameraDisposed(details)) return;
+      previo?.call(details);
+    };
+    FlutterError.onError = _nuestroHandler;
+  }
+
+  @override
+  void dispose() {
+    // Restaurar solo si el handler sigue siendo el nuestro (la app host
+    // pudo instalar el suyo encima; en ese caso no lo tocamos).
+    if (identical(FlutterError.onError, _nuestroHandler)) {
+      FlutterError.onError = _handlerPrevio;
+    }
+    super.dispose();
+  }
+
   int get _progress {
     switch (_step) {
       case VerificationStep.onboarding:
@@ -94,11 +144,12 @@ class _VerificationFlowBodyState extends State<_VerificationFlowBody> {
     try {
       final path = await Navigator.of(context).push<String>(
         MaterialPageRoute(
-          builder: (_) => CameraCaptureScreen(
-            kind: kind,
-            config: widget.config,
-            theme: widget.theme,
-          ),
+          builder:
+              (_) => CameraCaptureScreen(
+                kind: kind,
+                config: widget.config,
+                theme: widget.theme,
+              ),
         ),
       );
       if (!mounted) return;
@@ -156,12 +207,13 @@ class _VerificationFlowBodyState extends State<_VerificationFlowBody> {
         ),
         title: const Text('Verificación de identidad'),
         centerTitle: true,
-        bottom: config.showProgressIndicator
-            ? PreferredSize(
-                preferredSize: const Size.fromHeight(4),
-                child: LinearProgressIndicator(value: _progress / 4),
-              )
-            : null,
+        bottom:
+            config.showProgressIndicator
+                ? PreferredSize(
+                  preferredSize: const Size.fromHeight(4),
+                  child: LinearProgressIndicator(value: _progress / 4),
+                )
+                : null,
       ),
       body: SafeArea(
         child: AnimatedSwitcher(
@@ -187,7 +239,8 @@ class _VerificationFlowBodyState extends State<_VerificationFlowBody> {
             widget.config.privacyNotice,
           ],
           buttonLabel: 'Comenzar',
-          onContinue: (ctx) => setState(() => _step = VerificationStep.frontCapture),
+          onContinue:
+              (ctx) => setState(() => _step = VerificationStep.frontCapture),
         );
       case VerificationStep.frontCapture:
         return _CaptureStage(
@@ -219,9 +272,8 @@ class _VerificationFlowBodyState extends State<_VerificationFlowBody> {
             'Coloca tu rostro de frente y dentro del óvalo.',
           ],
           buttonLabel: 'Continuar',
-          onContinue: (ctx) => setState(
-            () => _step = VerificationStep.selfieCapture,
-          ),
+          onContinue:
+              (ctx) => setState(() => _step = VerificationStep.selfieCapture),
         );
       case VerificationStep.selfieCapture:
         return _CaptureStage(
